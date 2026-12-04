@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Text to Melody</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f5f5ef;color:#202d28;font:16px/1.5 "Segoe UI","Yu Gothic UI",sans-serif}main{width:min(940px,94%);margin:5vh auto}h1{font-size:clamp(28px,5vw,44px);letter-spacing:.04em;margin:.3em 0}p{margin:0 0 1.2em;color:#4b5c52}.panel{background:white;border:1px solid #cdd6cd;border-radius:12px;padding:clamp(14px,3vw,28px)}label{display:block;font-weight:650;margin-bottom:7px}textarea{display:block;width:100%;min-height:86px;resize:vertical;border:1px solid #9aa99f;border-radius:6px;padding:12px;font:20px/1.45 Consolas,monospace;color:#1b362d}button{font:inherit;font-weight:600;color:#164a39;background:#fff;border:1px solid #9bad9f;border-radius:6px;padding:8px 15px;cursor:pointer}button:first-child{background:#16503c;color:#fff;border-color:#16503c}button:disabled{opacity:.5;cursor:default}.actions{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0 0}#score{margin-top:20px;border-top:1px solid #dce3dc;color:#202d28;max-height:64vh;overflow:auto}svg{width:100%;display:block}.tone.active{fill:#c64823;stroke:#c64823}#status{display:block;font-size:14px;color:#536158;margin-top:10px}button:focus-visible,textarea:focus-visible{outline:3px solid #e0a248;outline-offset:2px}
+</style><main><h1>Text to Melody</h1><p>Type a letter to hear its note and see it on the staff. Press the space bar to play a low C (C3).</p><section class="panel"><label for="entry">Text</label><textarea id="entry" placeholder="hello world" spellcheck="false" autocapitalize="off"></textarea><div class="actions"><button id="play" disabled>▶ Play melody</button><button id="stop" disabled>Stop</button><button id="example">Load example</button></div><output id="status"></output><div id="score" role="img" aria-label="Musical score for the text you entered"></div></section></main>
+<script>
+'use strict';
+const notes=[50,52,53,55,57,59,60,62,64,65,67,69,71,72,74,76,77,79,83,49,51,54,56,58,61,63];
+const map=Object.fromEntries([...('abcdefghijklmnopqrstuvwxyz')].map((c,i)=>[c,notes[i]]));
+map[' ']=48;
+const names=['C','C♯','D','D♯','E','F','F♯','G','G♯','A','A♯','B'];
+const entry=document.querySelector('#entry'),score=document.querySelector('#score'),play=document.querySelector('#play'),stop=document.querySelector('#stop'),statusLine=document.querySelector('#status');
+let context,voices=new Set(),timer,token=0,playing=false,sequence=[],items=[],columns=0;
+function rowsFor(value,limit){
+  const rows=[];
+  for(const line of value.split(/\r?\n/)){
+    const chars=[...line.toLowerCase()].filter(c=>Object.hasOwn(map,c));
+    for(let i=0;i<chars.length;i+=limit)rows.push(chars.slice(i,i+limit));
+    if(!chars.length)rows.push([]);
+  }
+  return rows;
+}
+function render(){
+  columns=Math.max(3,Math.floor((score.clientWidth-58)/54));
+  const width=58+columns*54,rows=rowsFor(entry.value,columns);
+  const parts=[];sequence=[];
+  for(const chars of rows){
+    const staff=[0,1,2,3,4].map(i=>'<path d="M2 '+(44+i*10)+'H'+(width-2)+'"/>').join('');
+    let body='<g fill="none" stroke="#4b5551" stroke-width="1">'+staff+'</g><text x="4" y="90" font-family="Segoe UI Symbol,Apple Symbols,serif" font-size="58">𝄞</text>';
+    const altered={};
+    chars.forEach((c,i)=>{
+      const n=map[c],name=names[n%12],oct=Math.floor(n/12)-1;
+      const step=(oct-4)*7+'CDEFGAB'.indexOf(name[0])-2;
+      const x=68+i*54,y=84-step*5,up=step<4,sharp=name.endsWith('♯'),key=name[0]+oct;
+      const accidental=sharp?'♯':altered[key]?'♮':'';
+      altered[key]=sharp;
+      const ledgers=[];
+      for(let s=-2;s>=step;s-=2)ledgers.push(84-s*5);
+      for(let s=10;s<=step;s+=2)ledgers.push(84-s*5);
+      const stem=x+(up?5.2:-5.2);
+      body+='<g class="tone" stroke="currentColor" fill="currentColor">'+ledgers.map(h=>'<path d="M'+(x-10)+' '+h+'h20"/>').join('')+'<ellipse cx="'+x+'" cy="'+y+'" rx="6" ry="4.1" transform="rotate(-18 '+x+' '+y+')"/><path d="M'+stem+' '+y+'v'+(up?-32:32)+'" stroke-width="1.4"/><g stroke="none" text-anchor="middle"><text x="'+(x-15)+'" y="'+(y+5)+'" font-family="Segoe UI Symbol,serif" font-size="20">'+accidental+'</text><text x="'+x+'" y="155" font-size="'+(c===' '?14:20)+'" font-weight="650">'+(c===' '?'space':c)+'</text><text x="'+x+'" y="177" font-size="13">'+name+oct+'</text></g></g>';
+      sequence.push({note:n,rowStart:i===0});
+    });
+    parts.push('<svg viewBox="0 0 '+width+' 192" aria-hidden="true">'+body+'<path d="M'+(width-2)+' 44v40" stroke="currentColor"/></svg>');
+  }
+  score.innerHTML=parts.join('');items=[...score.querySelectorAll('.tone')];
+  play.disabled=!sequence.length||playing;
+  const skipped=[...entry.value.toLowerCase()].filter(c=>!Object.hasOwn(map,c)&&c!=='\n'&&c!=='\r').length;
+  statusLine.textContent='Notes: '+sequence.length+(skipped?' · Unsupported characters skipped: '+skipped:'');
+}
+function halt(){
+  token++;playing=false;clearTimeout(timer);
+  for(const node of voices){try{node.stop()}catch{}}
+  voices.clear();items.forEach(el=>el.classList.remove('active'));
+  stop.disabled=true;play.disabled=!sequence.length;
+}
+async function unlock(){
+  try{
+    if(!context)context=new (window.AudioContext||window.webkitAudioContext)();
+    if(context.state!=='running')await context.resume();
+    return context.state==='running';
+  }catch{statusLine.textContent='Audio could not start. Check your browser’s sound settings.';return false}
+}
+function sound(note,when,duration){
+  const osc=context.createOscillator(),gain=context.createGain();
+  osc.type='triangle';osc.frequency.value=440*2**((note-69)/12);
+  gain.gain.setValueAtTime(.0001,when);gain.gain.exponentialRampToValueAtTime(.21,when+.01);gain.gain.exponentialRampToValueAtTime(.075,when+duration*.65);gain.gain.exponentialRampToValueAtTime(.0001,when+duration);
+  osc.connect(gain);gain.connect(context.destination);voices.add(osc);
+  osc.onended=()=>{voices.delete(osc);osc.disconnect();gain.disconnect()};
+  osc.start(when);osc.stop(when+duration+.01);
+}
+function performEdit(e){
+  halt();render();
+  const ticket=token;
+  const data=e.data??(e.inputType==='insertLineBreak'?'\n':'');
+  const c=[...data.toLowerCase()].filter(k=>Object.hasOwn(map,k)).pop();
+  if(c!==undefined)unlock().then(ok=>{if(ok&&ticket===token)sound(map[c],context.currentTime,.27)});
+}
+entry.addEventListener('input',e=>{if(!e.isComposing)performEdit(e)});
+entry.addEventListener('compositionend',e=>performEdit(e));
+entry.addEventListener('pointerdown',unlock);
+play.onclick=async()=>{
+  halt();const ticket=token;
+  if(!sequence.length||!await unlock()||ticket!==token)return;
+  playing=true;stop.disabled=false;play.disabled=true;
+  const start=context.currentTime+.05,beat=.5;let next=0,last=-1;
+  function tick(){
+    if(ticket!==token)return;
+    const now=context.currentTime;
+    while(next<sequence.length&&start+next*beat<now+.12){
+      sound(sequence[next].note,Math.max(now,start+next*beat),.41);next++;
+    }
+    const i=Math.floor((now-start)/beat);
+    if(i!==last){items[last]?.classList.remove('active');if(i>=sequence.length){halt();return}items[i]?.classList.add('active');last=i}
+    timer=setTimeout(tick,24);
+  }
+  tick();
+};
+stop.onclick=halt;
+document.querySelector('#example').onclick=()=>{halt();entry.value='hello world\nmerry xmas';render();entry.focus()};
+new ResizeObserver(()=>{const count=Math.max(3,Math.floor((score.clientWidth-58)/54));if(count!==columns){halt();render()}}).observe(score);
+render();
+</script></html>
